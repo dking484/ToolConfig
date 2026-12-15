@@ -5,7 +5,9 @@
 import { computed, onMounted, ref } from 'vue'
 import { normalizeSection, parseCfg, removeOption, setOption } from '../lib/cfgEdit'
 import { diffCfg, kindOf, liveCommand, type FieldDef } from '../lib/toolSchema'
-import { configIndex, DISABLED_DIR, enableToolFile, isPrinting, mr, recordChange, state, tryRun } from '../store'
+import { configIndex, DISABLED_DIR, enableToolFile, filamentOn, fm, isPrinting, mr, recordChange, run, state, tryRun } from '../store'
+import { sensorCommand, type SensorEdit } from '../lib/filament'
+import SensorFields from './SensorFields.vue'
 
 const props = defineProps<{
   mode: 'edit' | 'create'
@@ -97,8 +99,24 @@ function setField(section: string, f: FieldDef, raw: string) {
 
 // ---- changes + checks ----
 const diff = computed(() => diffCfg(original.value, text.value))
-const dirty = computed(() => text.value !== original.value)
-const restartNeeded = computed(() => props.mode === 'create' || diff.value.structural || diff.value.changes.some((c) => c.apply === 'restart'))
+// Filament sensors: kept by the filament manager, edited here with the rest
+// of the tool
+function sensorsNow(): SensorEdit | null {
+  const s = fm.value?.slots[String(props.toolNumber)]
+  return s ? { sensor_choice: s.sensor_choice, motion_choice: s.motion_choice, tube_length: s.tube_length, margin: s.margin ?? '' } : null
+}
+const sensorsOriginal = ref<SensorEdit | null>(null)
+const sensors = ref<SensorEdit | null>(null)
+const showSensors = computed(() => props.mode === 'edit' && !isDisabled.value && filamentOn.value && !!sensors.value)
+function resetSensors() {
+  sensorsOriginal.value = sensorsNow()
+  sensors.value = sensorsOriginal.value && { ...sensorsOriginal.value }
+}
+resetSensors()
+const sensorsDirty = computed(() => showSensors.value && JSON.stringify(sensors.value) !== JSON.stringify(sensorsOriginal.value))
+const fileDirty = computed(() => text.value !== original.value)
+const dirty = computed(() => fileDirty.value || sensorsDirty.value)
+const restartNeeded = computed(() => props.mode === 'create' || (fileDirty.value && diff.value.structural) || diff.value.changes.some((c) => c.apply === 'restart'))
 const checks = computed(() => {
   const out: string[] = []
   const secs = parseCfg(text.value)
@@ -135,16 +153,20 @@ async function save() {
       if (!state.pendingRestart.includes(props.title)) state.pendingRestart.push(props.title)
     } else {
       const list = diff.value.changes.map((c) => `${c.section} › ${c.key}: ${c.before ?? '(unset)'} → ${c.after ?? '(removed)'}${c.apply === 'live' ? '   [live]' : ''}`).join('\n')
-      if (!confirm(`Save ${props.path}?\n\n${list || '(comment/format changes only)'}\n\nA backup goes to config/toolconfig-backups/.`)) return
-      await mr.upload('config', stampName(props.path), original.value)
-      await mr.upload('config', props.path, text.value)
-      recordChange({ kind: 'edit', path: props.path, backupText: original.value, label: props.title, time: Date.now() })
-      for (const c of diff.value.changes) {
-        const cmd = c.key.startsWith('gcode_') && isPrinting.value ? null : liveCommand(c, props.toolNumber, props.extruder)
-        if (cmd) await tryRun(cmd, `Apply ${c.key}`)
+      const what = fileDirty.value ? `${props.path}?\n\n${list || '(comment/format changes only)'}\n\nA backup goes to config/toolconfig-backups/.` : `${props.title}?`
+      if (!confirm(`Save ${what}${sensorsDirty.value ? '\n\nFilament sensors changed too (applied live).' : ''}`)) return
+      if (fileDirty.value) {
+        await mr.upload('config', stampName(props.path), original.value)
+        await mr.upload('config', props.path, text.value)
+        recordChange({ kind: 'edit', path: props.path, backupText: original.value, label: props.title, time: Date.now() })
+        for (const c of diff.value.changes) {
+          const cmd = c.key.startsWith('gcode_') && isPrinting.value ? null : liveCommand(c, props.toolNumber, props.extruder)
+          if (cmd) await tryRun(cmd, `Apply ${c.key}`)
+        }
+        if (restartNeeded.value && !state.pendingRestart.includes(props.title)) state.pendingRestart.push(props.title)
+        configIndex.load().catch(() => undefined)
       }
-      if (restartNeeded.value && !state.pendingRestart.includes(props.title)) state.pendingRestart.push(props.title)
-      configIndex.load().catch(() => undefined)
+      if (sensorsDirty.value && sensors.value) await run(sensorCommand(props.toolNumber, sensors.value), `Saving ${props.title}'s filament sensors`)
     }
     emit('saved')
     emit('close')
@@ -226,6 +248,10 @@ const lineCount = computed(() => text.value.split('\n').length)
               </template>
             </div>
           </section>
+          <section v-if="showSensors && sensors" class="card-sec">
+            <header class="row"><span class="tag">filament</span><h3 class="grow">Filament sensors</h3><span class="muted small">filament manager</span></header>
+            <SensorFields v-model="sensors" :tool="toolNumber" :disabled="!editable" />
+          </section>
         </template>
 
         <!-- ===================== CODE ===================== -->
@@ -236,7 +262,7 @@ const lineCount = computed(() => text.value.split('\n').length)
 
         <!-- ===================== CHECKS + SAVE ===================== -->
         <ul v-if="checks.length && !isDisabled" class="checks"><li v-for="c in checks" :key="c">{{ c }}</li></ul>
-        <div v-if="mode === 'edit' && dirty" class="changes">
+        <div v-if="mode === 'edit' && fileDirty" class="changes">
           <button class="ghost small" @click="showChanges = !showChanges">{{ showChanges ? '▾' : '▸' }} {{ diff.changes.length }} change(s){{ restartNeeded ? ' · needs a Klipper restart' : ' · all applied live' }}</button>
           <ul v-if="showChanges" class="mono small">
             <li v-for="c in diff.changes" :key="c.section + c.key">[{{ c.section }}] {{ c.key }}: {{ c.before ?? '(unset)' }} → {{ c.after ?? '(removed)' }} <b :class="c.apply">{{ c.apply }}</b></li>
@@ -251,7 +277,7 @@ const lineCount = computed(() => text.value.split('\n').length)
         </div>
         <div v-else class="row">
           <span class="grow" />
-          <button v-if="mode === 'edit'" :disabled="!dirty || saving" @click="text = original">Revert</button>
+          <button v-if="mode === 'edit'" :disabled="!dirty || saving" @click="(text = original), resetSensors()">Revert</button>
           <button @click="closeAsk">Cancel</button>
           <button class="primary" :disabled="saving || !editable || (mode === 'edit' && !dirty) || blocking.length > 0" @click="save">
             {{ saving ? 'Saving…' : mode === 'create' ? 'Create tool' : 'Save' }}

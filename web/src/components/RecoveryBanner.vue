@@ -23,6 +23,15 @@ const canMove = computed(() => homed.value === 'xyz' && !state.busy)
 // re-set.
 const zSuspect = computed<string>(() => (state.klippy === 'ready' && homed.value === 'xyz' && (tcui.value.z_suspect as string)) || '')
 const toolOn = computed<number>(() => tcui.value.detected_tool ?? -1)
+// Re-set Z needs the tool's probe z_offset. 0 means it was never measured
+// (except on the reference tool, which the others are measured against).
+const unmeasured = computed(() => {
+  const offs = (tcui.value.probe_z_offsets ?? {}) as Record<string, number>
+  const nums = Object.keys(offs).map(Number)
+  if (toolOn.value < 0 || !nums.length) return false
+  const ref = nums.includes(0) ? 0 : Math.min(...nums)
+  return toolOn.value !== ref && offs[String(toolOn.value)] === 0
+})
 
 // The last G-code error. klipper-toolchanger forgets its tool on any error,
 // which otherwise only shows up as "not initialized".
@@ -91,8 +100,18 @@ async function dismiss() {
       <template v-if="paused">Resume is blocked until Z is re-set: with the tool on the gantry, ToolConfig probes the centre of the bed and corrects Z.</template>
       <template v-else>Home again before printing or teaching docks.</template>
     </p>
+    <p v-if="unmeasured" class="msg">
+      Re-set Z can't use T{{ toolOn }}: its Z offset was never measured.
+      <template v-if="paused">Put a measured tool on the gantry to re-set Z, or cancel the print.</template>
+      <template v-else>Use Home all instead (that clears this too), or measure T{{ toolOn }} on the Z offsets tab.</template>
+    </p>
     <div class="row actions">
-      <button class="primary" :disabled="!canMove || toolOn < 0" :title="toolOn < 0 ? 'Put a tool on the gantry first' : ''" @click="rehomeZ">
+      <button
+        class="primary"
+        :disabled="!canMove || toolOn < 0 || unmeasured"
+        :title="toolOn < 0 ? 'Put a tool on the gantry first' : unmeasured ? `T${toolOn}'s Z offset was never measured` : ''"
+        @click="rehomeZ"
+      >
         Re-set Z{{ toolOn >= 0 ? ` with T${toolOn}` : '' }}
       </button>
       <button v-if="!paused && printState !== 'printing'" :disabled="!!state.busy" @click="runWithTool('G28', 'Home all')">Home all</button>

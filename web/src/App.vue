@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { emergencyStop, firmwareRestart, homed, isPrinting, lastChange, lostBoard, printState, runWithTool, state, status, tc, theme, undoLastChange } from './store'
+import { emergencyStop, filamentOn, firmwareRestart, homed, isPrinting, lastChange, lostBoard, printState, runWithTool, state, status, tc, theme, undoLastChange } from './store'
 
 async function undo() {
   if (!lastChange.value) return
@@ -20,14 +20,19 @@ import SlicerView from './components/SlicerView.vue'
 import HardwareView from './components/HardwareView.vue'
 import LogPanel from './components/LogPanel.vue'
 import ZOffsetsView from './components/ZOffsetsView.vue'
+import FilamentView from './components/FilamentView.vue'
+import SettingsView from './components/SettingsView.vue'
+import PendingMapDialog from './components/PendingMapDialog.vue'
 
 const tabs = [
   { id: 'tools', label: 'Tools' },
+  { id: 'filament', label: 'Filament' },
   { id: 'dock', label: 'Dock test & align' },
   { id: 'zoffset', label: 'Z offsets' },
   { id: 'slicer', label: 'Slicer check' },
   { id: 'hardware', label: 'Boards & IDs' },
   { id: 'console', label: 'Console' },
+  { id: 'settings', label: 'Settings' },
 ] as const
 type TabId = (typeof tabs)[number]['id']
 
@@ -36,6 +41,8 @@ function readTab(): TabId {
   return (tabs.find((t) => t.id === h)?.id ?? 'tools') as TabId
 }
 const tab = ref<TabId>(readTab())
+// The Filament tab only exists while the filament manager is on
+const shownTabs = computed(() => tabs.filter((t) => t.id !== 'filament' || filamentOn.value))
 const logoFailed = ref(false)
 watch(() => theme.value.logoUrl, () => (logoFailed.value = false))
 watch(tab, (t) => history.replaceState(null, '', '#' + t))
@@ -98,6 +105,7 @@ const qgl = computed(() => status.value.quad_gantry_level?.applied)
 
     <RecoveryBanner />
     <ToolRequiredDialog />
+    <PendingMapDialog />
     <PrepBar v-if="tab === 'tools' || tab === 'dock'" />
 
     <div v-if="state.pendingRestart.length" class="callout warn row">
@@ -112,15 +120,17 @@ const qgl = computed(() => status.value.quad_gantry_level?.applied)
     </div>
 
     <nav class="tabs">
-      <button v-for="t in tabs" :key="t.id" :class="{ on: tab === t.id }" @click="tab = t.id">{{ t.label }}</button>
+      <button v-for="t in shownTabs" :key="t.id" :class="{ on: tab === t.id }" @click="tab = t.id">{{ t.label }}</button>
     </nav>
 
     <ToolsView v-if="tab === 'tools'" @go="(t: TabId) => (tab = t)" />
     <DockView v-else-if="tab === 'dock'" />
     <ZOffsetsView v-else-if="tab === 'zoffset'" />
+    <FilamentView v-else-if="tab === 'filament'" @go="(t: TabId) => (tab = t)" />
     <SlicerView v-else-if="tab === 'slicer'" />
     <HardwareView v-else-if="tab === 'hardware'" />
     <LogPanel v-else-if="tab === 'console'" :tall="true" />
+    <SettingsView v-else-if="tab === 'settings'" />
   </main>
 </template>
 

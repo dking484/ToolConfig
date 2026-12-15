@@ -15,7 +15,8 @@
 #    propose each tool's probe z_offset and gcode_z_offset from it;
 #    TC_SET_Z_OFFSET applies them live (the web page also saves them);
 #    TC_CHECK_Z homes with one tool and probes with the reference to show
-#    whether their Z zeros match.
+#    whether their Z zeros match. Both warm the next tool (probe_preheat)
+#    while the current one probes, so it doesn't heat from cold on the gantry.
 #  - Z_OFFSET_APPLY_PROBE (Mainsail's Z offset "Save") saves the adjustment
 #    to the tool that is on, in its config file, instead of the
 #    [tool_probe_endstop] z_offset nothing reads (save_babysteps_to_tool).
@@ -41,7 +42,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
-import glob, os, re, sys, time
+import glob, importlib.util, logging, os, re, sys, time
 
 # Seconds a tool's sensor must be steady before a hand-placed tool is selected
 AUTO_SELECT_SETTLE = 1.5
@@ -251,6 +252,13 @@ class ToolchangerUI:
         self.probe_heated = {}
         self.probe_heat_off_delay = config.getfloat(
             'probe_heat_off_delay', 120., minval=0.)
+        # Z offset tests warm the next tool to this (just under easy's 150C
+        # probe temperature, so the last few degrees on the gantry don't
+        # overshoot into its "too hot, wait to cool" check). 0 = off.
+        self.probe_preheat = config.getfloat('probe_preheat', 145., minval=0.)
+        # heater name -> target set by _preheat and not yet taken over by
+        # _TAP_PROBE_ACTIVATE
+        self.preheated = {}
         self.probe_heat_wait = False
         self.probe_heat_timer = self.reactor.register_timer(
             self._probe_heat_timer)
@@ -356,6 +364,9 @@ class ToolchangerUI:
             self._wrap_command('DETECT_ACTIVE_TOOL_PROBE', self._detect_probes)
         if self.save_babysteps:
             self._wrap_command('Z_OFFSET_APPLY_PROBE', self._apply_babystep)
+        # Newer Klipper homes Z through the probe without sending
+        # homing:home_rails_end, so also watch G28 itself
+        self._wrap_command('G28', self._g28)
         # A tool already on the gantry at startup counts as just placed
         self._sensor_changed()
 
@@ -407,7 +418,9 @@ class ToolchangerUI:
         if self._is_printing(now):
             return
         after = self._heater_target(heater, now)
-        if before == 0. and after:
+        warmed = self.preheated.pop(heater, None)
+        if (before == 0. or before == warmed) and after:
+            # Probing heat (or our preheat): turn it off after probing
             self.probe_heated[heater] = after
         if self.probe_heated:
             # Count down only once probing (and anything else) has finished
@@ -440,6 +453,31 @@ class ToolchangerUI:
                     "SET_HEATER_TEMPERATURE HEATER=%s TARGET=0\n"
                     "RESPOND MSG=\"%s turned off (only heated for probing)\""
                     % (heater, heater))
+
+    def _preheat(self, numbers):
+        """Start warming these tools' heaters toward probe temperature, no
+        waiting. Only cold heaters (target 0), never during a print."""
+        now = self.reactor.monotonic()
+        if not self.probe_preheat or self._is_printing(now):
+            return
+        for n in numbers:
+            t = self._tool(n)
+            heater = getattr(t, 'extruder_name', None) if t else None
+            if not heater or self._heater_target(heater, now) != 0.:
+                continue
+            self.gcode.run_script_from_command(
+                "SET_HEATER_TEMPERATURE HEATER=%s TARGET=%.0f"
+                % (heater, self.probe_preheat))
+            self.preheated[heater] = self.probe_preheat
+
+    def _preheat_off(self):
+        """Turn off preheats no probe used (test stopped, or ended)."""
+        warmed, self.preheated = self.preheated, {}
+        now = self.reactor.monotonic()
+        for heater, temp in warmed.items():
+            if self._heater_target(heater, now) == temp:
+                self.gcode.run_script_from_command(
+                    "SET_HEATER_TEMPERATURE HEATER=%s TARGET=0" % (heater,))
 
     def _homing_move_begin(self, *args):
         self.homing_move_active = True
@@ -716,18 +754,25 @@ class ToolchangerUI:
                 } for n in triggers}}
 
         run = self.gcode.run_script_from_command
-        for n in tools:
-            if self._active_number() != n:
-                self._select(n)
-            if n == ref:
-                # Z zero comes from the reference tool's probe
-                run("G28 Z")
-            zs = self._probe_here(probe_obj, x, y, clearance, 2)
-            triggers[n] = sum(zs) / len(zs)
-            spreads[n] = max(zs) - min(zs)
-            publish(n == tools[-1])
-            # Don't leave it at probe temperature in its dock
-            self._probe_heat_off(self.reactor.monotonic())
+        try:
+            for i, n in enumerate(tools):
+                # Warm this tool (if it isn't yet) and the next one, so each
+                # heats while the gantry docks and picks up instead of from
+                # cold on the gantry
+                self._preheat(tools[i:i + 2])
+                if self._active_number() != n:
+                    self._select(n)
+                if n == ref:
+                    # Z zero comes from the reference tool's probe
+                    run("G28 Z")
+                zs = self._probe_here(probe_obj, x, y, clearance, 2)
+                triggers[n] = sum(zs) / len(zs)
+                spreads[n] = max(zs) - min(zs)
+                publish(n == tools[-1])
+                # Don't leave it at probe temperature in its dock
+                self._probe_heat_off(self.reactor.monotonic())
+        finally:
+            self._preheat_off()
         if start >= 0 and self._active_number() != start:
             self._select(start)
         self._report_z(gcmd)
@@ -768,18 +813,23 @@ class ToolchangerUI:
             raise gcmd.error("T%d is the reference; pick another tool" % (n,))
         start = self._active_number()
         run = self.gcode.run_script_from_command
-        if start != n:
-            self._select(n)
-        run("G28 Z")
-        self._probe_heat_off(self.reactor.monotonic())
-        self._select(ref)
-        # With matching offsets, homing with T<n> set the same Z the
-        # reference sets, so the reference triggers at its own z_offset.
-        z = self._probe_here(probe_obj, x, y, clearance, 1)[0]
-        dev = z - self._probe_z_offset(probes[ref])
-        # Leave Z as the reference tool sets it
-        run("G28 Z")
-        self._probe_heat_off(self.reactor.monotonic())
+        try:
+            # The reference warms while T<n> homes
+            self._preheat([n, ref])
+            if start != n:
+                self._select(n)
+            run("G28 Z")
+            self._probe_heat_off(self.reactor.monotonic())
+            self._select(ref)
+            # With matching offsets, homing with T<n> set the same Z the
+            # reference sets, so the reference triggers at its own z_offset.
+            z = self._probe_here(probe_obj, x, y, clearance, 1)[0]
+            dev = z - self._probe_z_offset(probes[ref])
+            # Leave Z as the reference tool sets it
+            run("G28 Z")
+            self._probe_heat_off(self.reactor.monotonic())
+        finally:
+            self._preheat_off()
         if start >= 0 and self._active_number() != start:
             self._select(start)
         self.z_check = {'tool': n, 'reference': ref, 'deviation': round(dev, 4),
@@ -1012,10 +1062,19 @@ class ToolchangerUI:
 
     def _home_rails_end(self, homing_state, rails):
         if 2 in homing_state.get_axes():
-            # Z set from the probes again: nothing saved is pending, and
-            # Z is trustworthy again
-            self.babystep_saved = 0.
-            self.z_suspect = ''
+            self._z_homed()
+
+    def _g28(self, orig, gcmd):
+        orig(gcmd)
+        axes = [a.upper() for a in gcmd.get_command_parameters()]
+        if 'Z' in axes or not any(a in axes for a in 'XYZ'):
+            self._z_homed()
+
+    def _z_homed(self):
+        # Z set from the probe again: nothing saved is pending, and Z is
+        # trustworthy again
+        self.babystep_saved = 0.
+        self.z_suspect = ''
 
     # ---- Writing tool config files -----------------------------------------
     def _save_options(self, edits):
@@ -1155,5 +1214,23 @@ class ToolchangerUI:
                 - self.babystep_saved, 4),
         }
 
+def load_filament_manager(config):
+    """filament_manager.py sits next to this file. Only this file is linked
+    into klippy/extras, so follow the link: older installs then get the
+    filament manager with a plain git pull."""
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)),
+                        'filament_manager.py')
+    if not os.path.exists(path):
+        logging.warning('toolchanger_ui: %s is missing', path)
+        return
+    spec = importlib.util.spec_from_file_location(
+        'toolconfig_filament_manager', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    config.get_printer().add_object('filament_manager',
+                                    module.load_config(config))
+
+
 def load_config(config):
+    load_filament_manager(config)
     return ToolchangerUI(config)

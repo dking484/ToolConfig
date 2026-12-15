@@ -164,6 +164,48 @@ Easy's own macros that ToolConfig replaces (`_STOP_IF_INCORRECT_TOOL`,
   have and checks the OrcaSlicer profile embedded in it (single-nozzle
   multi-material mode, nozzle sizes per tool, extruder offsets, PRINT_START
   parameters). Also checks pasted start/tool-change G-code.
+- **Filament manager** (off until you turn it on under **Settings**): records
+  what's loaded in each tool and uses the tools' filament sensors. When a tool
+  runs out it keeps printing until the filament in its tube (its **tube
+  length** minus a **safety margin**) is used up. Then a tool with the same
+  material, colour and nozzle size takes over, or the print pauses if there is
+  none. A different colour is only used if you pick that tool as the backup.
+  - **Tools** tab: each tool's card shows its filament sensors. Set them in
+    the tool's **Edit** page, under **Filament sensors**: runout sensor
+    ("None (fed directly)" for a tool with no sensor), motion sensor, tube
+    length and safety margin. They're saved with the rest of the tool and
+    apply right away, with no restart.
+  - **Filament** tab (next to Tools): set the material, colour and brand in
+    each tool, or **Clear** it. A tool with nothing set shows **Tool empty**
+    when its sensor reads empty, or **No filament information provided**. The
+    card says what happens if the tool runs out: which tool takes over, or
+    that the print pauses and why (for example, the matching tool is empty).
+  - **Settings**: turn it on or off, the margin for all tools, and what to do
+    on a runout or jam.
+  - **Slicer check** also compares a file's filaments with what's loaded, lets
+    you print them with other tools, and exports OrcaSlicer presets. The same
+    check runs before every print (can be turned off).
+  - **Jams**: give a tool a filament motion sensor too. If it stops while the
+    runout sensor still sees filament (for `jam_confirm_length`, default
+    10 mm, more extrusion) the print pauses, or only warns. After a runout
+    the motion sensor is ignored until the tool is loaded again.
+  - **Bypass filament sensor** (Filament tab, per tool): its sensors are
+    ignored, including their own `runout_gcode`; nothing pauses for it.
+  - Each tool can have its own safety margin; blank uses the global one.
+  - Sensors commented out in your config files are listed greyed, with the
+    file and line.
+  - A tool with no colour set isn't colour-checked: files print with the tools
+    they name. It never switches automatically on a runout (pick a backup).
+  - Print temperature and nozzle type aren't recorded: the slicer's G-code
+    sets the temperature.
+  - While it's off, your sensors keep their own `runout_gcode`.
+  - Saved in `filament_manager.json` next to `printer.cfg`. Commands:
+    `FM_STATUS`, `FM_SET_SLOT`, `FM_SETTINGS`, `FM_CHECK`, `FM_MAP`,
+    `FM_TEST_RUNOUT` (`SENSOR=MOTION` tries a jam).
+  - **Coming from ToolSlots?** The filament manager replaces it. Remove
+    `[include tool_slots.cfg]` from `printer.cfg` (it stays off while
+    `[tool_slots]` is loaded); your slots are read from `tool_slots.json` the
+    first time.
 - **Boards & IDs**: all MCUs with CAN UUID / USB serial and firmware, and a
   scan for unassigned CAN boards and USB serial devices. Replaced a tool's
   board? Click the new board's UUID and assign it to the tool: its
@@ -184,20 +226,20 @@ On the printer, as the user Klipper runs as (often `pi`, but any user works):
 
 ```bash
 git clone https://github.com/dking484/ToolConfig.git ~/ToolConfig
-~/ToolConfig/deploy/install-on-printer.sh
+bash ~/ToolConfig/deploy/install-on-printer.sh
 sudo systemctl restart klipper
 ```
 
 The built web app is committed in `web/dist`, so the printer needs no Node.
 Released versions are listed under
 [Releases](https://github.com/dking484/ToolConfig/releases); to install one,
-add `--branch v0.2.0` (or the version you want) to the `git clone`. Each
+add `--branch v0.3.0` (or the version you want) to the `git clone`. Each
 release also has a zip, but use the clone if you want Mainsail updates (below).
 
 **ToolConfig shows in Mainsail's sidebar but opens a 404?** Installs from
 v0.1.0 and earlier wrote `/home/pi/ToolConfig` into the web server config, so
 any other user got a 404. Update the clone (`git pull`) and run
-`~/ToolConfig/deploy/install-on-printer.sh` again. If it then warns that
+`bash ~/ToolConfig/deploy/install-on-printer.sh` again. If it then warns that
 nginx can't read the folder, run the `chmod` it suggests.
 
 With **klipper-toolchanger** (viesturz), the script prints where to add the
@@ -232,7 +274,7 @@ update while the printer is idle, since Klipper restarts and loses homing.
 
 - `~/ToolConfig` has to be the `git clone` from above. Moonraker flags a copied
   folder or local edits as invalid or dirty.
-- Re-run `deploy/install-on-printer.sh` only if the release notes say so (for
+- Re-run `bash deploy/install-on-printer.sh` only if the release notes say so (for
   example, a change to the nginx snippet).
 
 ## Develop

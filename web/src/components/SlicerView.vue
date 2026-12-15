@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { analyze, GcodeScanner, macroParams, type Finding, type PrinterFacts, type ScanResult } from '../lib/gcodeCheck'
-import { mr, state, tools } from '../store'
+import { filamentOn, listGcodes, mr, state, tools } from '../store'
+import FilamentCheck from './FilamentCheck.vue'
+import OrcaExport from './OrcaExport.vue'
 
 interface GFile { path: string; modified: number; size: number }
 
@@ -22,8 +24,7 @@ watch(
   async (c) => {
     if (c !== 'open') return
     try {
-      const list: GFile[] = await mr.call('server.files.list', { root: 'gcodes' })
-      files.value = list.filter((f) => /\.(gcode|gco|g)$/i.test(f.path)).sort((a, b) => b.modified - a.modified)
+      files.value = await listGcodes()
       picked.value = files.value[0]?.path ?? ''
       error.value = ''
     } catch (e: any) {
@@ -139,6 +140,8 @@ const mb = (n: number) => (n / 1048576).toFixed(1) + ' MB'
       </div>
     </div>
 
+    <FilamentCheck v-if="filamentOn" />
+
     <div class="panel">
       <header class="panel-head"><h2 class="grow">Recommended OrcaSlicer setup for this printer</h2></header>
       <div class="panel-body stack">
@@ -154,6 +157,8 @@ const mb = (n: number) => (n / 1048576).toFixed(1) + ' MB'
         <p class="muted small">Machine end G-code: <code>PRINT_END</code>. Paste your own G-code above to check it.</p>
       </div>
     </div>
+
+    <OrcaExport v-if="filamentOn" />
   </section>
 </template>
 

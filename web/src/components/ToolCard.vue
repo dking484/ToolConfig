@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { dockUnset, type ToolInfo } from '../lib/tools'
-import { homed, isPrinting, lostBoard, probing, realign, safety, state, tc, unadoptedTool } from '../store'
+import ToolSensors from './ToolSensors.vue'
+import { filamentOn, homed, isPrinting, lostBoard, probing, realign, safety, state, tc, unadoptedTool } from '../store'
 
 // mode: 'disabled' = its file is in the disabled folder; 'pending' = enabled
 // or new, Klipper loads it at the next restart
@@ -80,6 +81,7 @@ const offsetsZero = computed(() => !t.value.offset.x && !t.value.offset.y && !t.
       <ul v-if="t.warnings.length" class="warnings">
         <li v-for="w in t.warnings" :key="w">{{ w }}</li>
       </ul>
+      <ToolSensors v-if="filamentOn && mode === 'normal'" :tool="t.number" />
     </div>
     <footer v-if="mode !== 'normal'" class="row foot">
       <button v-if="mode === 'disabled'" class="primary" :disabled="isPrinting" @click="$emit('enable')">Enable {{ t.label }}</button>

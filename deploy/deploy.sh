@@ -33,11 +33,11 @@ if [[ $WHAT == web || $WHAT == all ]]; then
 fi
 
 if [[ $WHAT == klipper || $WHAT == all ]]; then
-  pscp -batch -q -pw "$PASS" klipper/toolchanger-safety.cfg klipper/extras/toolchanger_ui.py "$PRINTER:/tmp/"
+  pscp -batch -q -pw "$PASS" klipper/toolchanger-safety.cfg klipper/extras/toolchanger_ui.py klipper/extras/filament_manager.py "$PRINTER:/tmp/"
   ssh_run "set -e
     install -d -o pi -g pi $REMOTE/klipper/extras
     install -o pi -g pi -m 644 /tmp/toolchanger-safety.cfg $REMOTE/klipper/
-    install -o pi -g pi -m 644 /tmp/toolchanger_ui.py $REMOTE/klipper/extras/
+    install -o pi -g pi -m 644 /tmp/toolchanger_ui.py /tmp/filament_manager.py $REMOTE/klipper/extras/
     systemctl restart klipper"
   echo "klipper files deployed, Klipper restarted"
 fi

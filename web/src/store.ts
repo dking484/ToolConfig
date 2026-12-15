@@ -4,6 +4,7 @@ import { allMcus, buildTools, type ToolInfo } from './lib/tools'
 import { toolsFromConfig } from './lib/configTools'
 import { ConfigIndex } from './lib/configFiles'
 import { resolveTheme, type ResolvedTheme } from './lib/mainsailTheme'
+import type { FilamentStatus } from './lib/filament'
 
 export const mr = new Moonraker(import.meta.env.VITE_MOONRAKER ?? '')
 export const configIndex = new ConfigIndex(mr)
@@ -75,6 +76,15 @@ export const homed = computed(() => status.value.toolhead?.homed_axes ?? '')
 export const printState = computed(() => status.value.print_stats?.state ?? 'standby')
 export const isPrinting = computed(() => ['printing', 'paused'].includes(printState.value))
 
+// ---- filament manager ---------------------------------------------------------
+/** null: Klipper runs a ToolConfig module from before the filament manager */
+export const fm = computed<FilamentStatus | null>(() => (status.value.filament_manager as FilamentStatus | undefined) ?? null)
+export const filamentOn = computed(() => !!fm.value?.settings.enabled && !fm.value.conflict)
+export async function listGcodes(): Promise<{ path: string; modified: number; size: number }[]> {
+  const files: { path: string; modified: number; size: number }[] = await mr.call('server.files.list', { root: 'gcodes' })
+  return files.filter((f) => /\.(gcode|gco|g)$/i.test(f.path)).sort((a, b) => b.modified - a.modified)
+}
+
 function log(text: string, kind: LogLine['kind']) {
   state.log.push({ time: Date.now(), text, kind })
   if (state.log.length > 400) state.log.splice(0, state.log.length - 400)
@@ -138,7 +148,7 @@ async function init() {
     const { objects } = await mr.call('printer.objects.list')
     state.objects = objects
     const want: Record<string, string[] | null> = {}
-    const exact = ['webhooks', 'toolchanger', 'toolchanger_ui', 'tool_probe_endstop', 'gcode_macro _TC_SAFETY', 'toolhead', 'gcode_move', 'print_stats', 'pause_resume', 'idle_timeout', 'quad_gantry_level', 'heater_bed', 'virtual_sdcard']
+    const exact = ['webhooks', 'toolchanger', 'toolchanger_ui', 'filament_manager', 'tool_probe_endstop', 'gcode_macro _TC_SAFETY', 'toolhead', 'gcode_move', 'print_stats', 'pause_resume', 'idle_timeout', 'quad_gantry_level', 'heater_bed', 'virtual_sdcard']
     for (const o of objects as string[]) {
       if (
         exact.includes(o) ||
